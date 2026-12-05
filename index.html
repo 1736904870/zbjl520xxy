@@ -5315,11 +5315,6 @@ input:checked + .slider:before {
     <p>对方将从这些词条中随机抽取作为回复。支持多分组管理，可分别启用/禁用。</p>
     <p style="font-size:0.75rem; color:#888; margin-bottom: 16px;">提示：点击任意消息可以引用or删除or撤回；字卡支持单条编辑与勾选批量删除</p>
 
-    <!-- 字卡随机性抽取 状态提示 -->
-    <div id="randomEnhanceStatus" style="display:flex; align-items:flex-start; gap:8px; background:rgba(138,127,141,0.08); border:1px solid rgba(138,127,141,0.2); border-radius:10px; padding:8px 12px; margin-bottom:16px; font-size:0.75rem; color:#7a6d7e; line-height:1.5;">
-      <span id="randomEnhanceDot" style="flex-shrink:0; width:10px; height:10px; margin-top:4px; border-radius:50%; background:#bbb; display:inline-block; box-shadow:0 0 0 3px rgba(138,127,141,0.12); transition:background 0.3s;"></span>
-      <span id="randomEnhanceText">正在检测字卡随机性抽取增强是否生效…</span>
-    </div>
 
     <!-- 全局搜索区域 -->
     <div id="globalPhraseSearchArea" style="background:rgba(138,127,141,0.08);border-radius:12px;padding:12px;margin-bottom:16px;border:1px solid rgba(138,127,141,0.2);">
@@ -7517,76 +7512,16 @@ this.appData.responsePhrases = this.dataManager.getAllEnabledPhrases();
         }, 60);
     }
 
-    // ===== 字卡强随机抽取引擎（全分组打乱 + 跨分组交错 + 防短期重复） =====
-    // 安全随机数：优先 crypto，不可用时退回 Math.random
-    _secureRandom() {
-        try {
-            if (window.crypto && window.crypto.getRandomValues) {
-                if (!this._srBuf) this._srBuf = new Uint32Array(1);
-                window.crypto.getRandomValues(this._srBuf);
-                return this._srBuf[0] / 4294967296;
-            }
-        } catch (e) {}
-        return Math.random();
-    }
-    // Fisher-Yates 强洗牌（crypto 级随机源）
-    _secureShuffle(arr) {
-        const a = arr.slice();
-        for (let i = a.length - 1; i > 0; i--) {
-            const j = Math.floor(this._secureRandom() * (i + 1));
-            const t = a[i]; a[i] = a[j]; a[j] = t;
-        }
-        return a;
-    }
-    // 构建跨分组交错的抽取顺序：每个启用分组内部强洗牌 → 分组顺序强洗牌 → 轮询交错拍平。
-    // 连续抽出的字卡尽量来自不同分组，且每次调用整池完全重排，绝不局限于某个分组。
-    _buildInterleavedPhrases() {
-        const groups = (this.appData.phraseGroups && this.appData.phraseGroups.groups) || [];
-        const queues = [];
-        groups.forEach(g => {
-            if (!g || g.enabled === false || !Array.isArray(g.phrases)) return;
-            const qs = g.phrases.filter(p => p && String(p).trim());
-            if (qs.length) queues.push(this._secureShuffle(qs));
-        });
-        const qs2 = this._secureShuffle(queues);
-        const idx = qs2.map(() => 0);
-        const out = [];
-        let go = true;
-        while (go) {
-            go = false;
-            for (let i = 0; i < qs2.length; i++) {
-                if (idx[i] < qs2[i].length) { out.push(String(qs2[i][idx[i]++])); go = true; }
-            }
-        }
-        return out;
-    }
-    // 强随机抽取 n 条字卡：全分组打乱、本次互不重复、跨分组交错，并尽量避开最近抽过的条目
+    // ===== 从回复词条中随机抽取字卡（普通随机，与参考版本一致） =====
     _pickPhraseCards(count) {
         count = Math.max(1, parseInt(count, 10) || 1);
-        let flat = this._buildInterleavedPhrases();
-        if (!flat.length) {
-            flat = (this.appData.responsePhrases || []).filter(p => p && String(p).trim());
-            if (!flat.length) return [];
-            flat = this._secureShuffle(flat);
-        }
-        const recent = Array.isArray(this._recentPhraseDraws) ? this._recentPhraseDraws : [];
-        const recentSet = new Set(recent);
-        // 防重复预算：只在不影响取足数量的前提下跳过近期已抽条目
-        const skipBudget = Math.min(recent.length, Math.max(0, flat.length - count));
+        const phrases = (this.appData.responsePhrases || [])
+            .filter(p => p && String(p).trim());
+        const pool = phrases.slice();
         const picked = [];
-        let skipped = 0;
-        for (let k = 0; k < flat.length && picked.length < count; k++) {
-            const t = flat[k];
-            if (skipped < skipBudget && recentSet.has(t)) { skipped++; continue; }
-            picked.push(t);
+        for (let i = 0; i < count && pool.length; i++) {
+            picked.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
         }
-        if (picked.length < count) {
-            const inPick = new Set(picked);
-            for (let k = 0; k < flat.length && picked.length < count; k++) {
-                if (!inPick.has(flat[k])) { picked.push(flat[k]); inPick.add(flat[k]); }
-            }
-        }
-        this._recentPhraseDraws = picked.concat(recent).slice(0, Math.max(24, count * 2));
         return picked;
     }
 
@@ -14857,7 +14792,6 @@ function renderPollHistory() {
             this.updatePhraseCount();
             this.renderCardList();
             this.renderPhraseGroupsUI();
-            this.updateRandomEnhanceStatus();
             this.saveAllData();
         } catch (e) { console.warn(e); }
     };
@@ -15146,60 +15080,11 @@ function renderPollHistory() {
         this.appData.responsePhrases = this.dataManager.getAllEnabledPhrases();
         this.renderPhraseGroupsUI();
         this.renderCardList();
-        this.updateRandomEnhanceStatus();
         this.saveAllData();
         if (removed > 0) this.showNotification('全部分组查重完成：共发现 ' + removed + ' 条重复，涉及 ' + touched + ' 个分组，已去重');
         else this.showNotification('全部分组查重完成：未发现重复词条');
     };
 
-    /* ---------- 随机抽取状态提示（检测强随机引擎是否生效） ---------- */
-    P.updateRandomEnhanceStatus = function () {
-        var dot = $('randomEnhanceDot');
-        var txt = $('randomEnhanceText');
-        if (!dot || !txt) return;
-        var app = window.chatApp || window._chatAppRef;
-        var ok = false, msg = '';
-        try {
-            if (!app || typeof app._pickPhraseCards !== 'function' ||
-                typeof app._secureShuffle !== 'function' ||
-                typeof app._buildInterleavedPhrases !== 'function') {
-                ok = false; msg = '字卡随机性抽取增强未成功应用：未检测到强随机抽取引擎，当前为普通随机抽取';
-            } else {
-                var testArr = [0, 1, 2, 3, 4, 5, 6, 7];
-                var shuffled = app._secureShuffle(testArr);
-                var isPerm = Array.isArray(shuffled) && shuffled.length === testArr.length &&
-                    testArr.every(function (v) { return shuffled.indexOf(v) !== -1; });
-                if (!isPerm) {
-                    ok = false; msg = '字卡随机性抽取增强未成功应用：强洗牌自检失败';
-                } else {
-                    var interleaved = app._buildInterleavedPhrases();
-                    if (!Array.isArray(interleaved)) {
-                        ok = false; msg = '字卡随机性抽取增强未成功应用：跨分组交错序列构建失败';
-                    } else {
-                        var cryptoOn = false;
-                        try { cryptoOn = !!(window.crypto && window.crypto.getRandomValues); } catch (e) {}
-                        ok = true;
-                        msg = '字卡随机性抽取增强已生效：' + (cryptoOn
-                            ? 'crypto级安全随机 + 全分组打乱 + 跨分组交错 + 防短期重复'
-                            : '随机源降级为 Math.random，其余增强仍生效');
-                    }
-                }
-            }
-        } catch (e) {
-            ok = false; msg = '字卡随机性抽取增强未成功应用：检测异常（' + (e && e.message ? e.message : e) + '）';
-        }
-        if (ok) {
-            dot.style.background = '#3ecf6e';
-            dot.style.boxShadow = '0 0 6px rgba(62,207,110,0.75)';
-            txt.style.color = '#2e9e57';
-            txt.textContent = msg;
-        } else {
-            dot.style.background = '#e05555';
-            dot.style.boxShadow = '0 0 6px rgba(224,85,85,0.75)';
-            txt.style.color = '#c0392b';
-            txt.textContent = msg;
-        }
-    };
 
     /* ---------- 分组横向滚动 ---------- */
     P._syncGroupScrollBtns = function () {
@@ -15461,7 +15346,6 @@ function renderPollHistory() {
         _origLoad.apply(this, arguments);
         try {
             this.renderCardList();
-            this.updateRandomEnhanceStatus();
             this._syncGroupScrollBtns();
             this._syncCurrentGroupImportExportUI();
         } catch (e) {}
@@ -15519,7 +15403,6 @@ function renderPollHistory() {
 
         try {
             app.renderCardList();
-            app.updateRandomEnhanceStatus();
             app._syncGroupScrollBtns();
             app._syncCurrentGroupImportExportUI();
         } catch (e) {}
@@ -20618,22 +20501,5 @@ function renderPollHistory() {
 })();
 </script>
 
-<script>
-/* ===== 字卡随机性抽取增强 状态提示：2 秒轮询（与参考文件一致） ===== */
-(function () {
-    function scRenderRandomEnhanceStatus() {
-        try { if (window.chatApp && typeof window.chatApp.updateRandomEnhanceStatus === 'function') window.chatApp.updateRandomEnhanceStatus(); } catch (e) {}
-    }
-    function scStartRandomEnhanceWatch() {
-        scRenderRandomEnhanceStatus();
-        setInterval(scRenderRandomEnhanceStatus, 2000);
-    }
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', scStartRandomEnhanceWatch);
-    } else {
-        scStartRandomEnhanceWatch();
-    }
-})();
-</script>
 
 </body></html>
